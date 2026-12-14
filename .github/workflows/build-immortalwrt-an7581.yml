@@ -19,7 +19,7 @@ on:
       device_profile:
         description: '机型 profile（官方源码现成有 nokia_xg-040g-md 等；-ubi 变体需 ponwrt 或 master-airoha 源码）'
         required: true
-        default: 'nokia_xg-040g-md'
+        default: 'nokia_xg-040g-md-ubi'
         type: choice
         options:
           - nokia_xg-040g-md
@@ -34,10 +34,6 @@ on:
         default: 'true'
         type: choice
         options: ['true', 'false']
-      ssh_password:
-        description: 'SSH 登录密码（留空默认 1234）'
-        required: false
-        default: ''
       upload_artifact:
         description: '编译完把固件传到 Actions Artifacts'
         required: true
