@@ -127,7 +127,7 @@ jobs:
         if: github.event.inputs.ssh_debug == 'true'
         uses: mxschmitt/action-tmate@v3
         with:
-          limit-access-to-actor: true
+          limit-access-to-actor: false
 
       - name: menuconfig 提示
         if: github.event.inputs.ssh_debug == 'true'
