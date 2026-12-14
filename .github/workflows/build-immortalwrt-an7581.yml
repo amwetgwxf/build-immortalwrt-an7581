@@ -34,6 +34,10 @@ on:
         default: 'true'
         type: choice
         options: ['true', 'false']
+      ssh_password:
+        description: 'SSH 登录密码（留空默认 1234）'
+        required: false
+        default: ''
       upload_artifact:
         description: '编译完把固件传到 Actions Artifacts'
         required: true
