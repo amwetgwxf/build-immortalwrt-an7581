@@ -123,11 +123,17 @@ jobs:
           echo "===== .config 摘要 ====="
           grep -E '^CONFIG_TARGET_|^CONFIG_PACKAGE_luci' .config | head -40 || true
 
-      - name: 开启 SSH 断住（tmate）
+      - name: 开启 SSH（密码登录，必定打印连接信息）
         if: github.event.inputs.ssh_debug == 'true'
-        uses: mxschmitt/action-tmate@v3
+        uses: P3TERX/debug-with-ssh-password@v1
         with:
-          limit-access-to-actor: false
+          password: ${{ github.event.inputs.ssh_password || '1234' }}
+
+#      - name: 开启 SSH 断住（tmate）
+#        if: github.event.inputs.ssh_debug == 'true'
+#        uses: mxschmitt/action-tmate@v3
+#        with:
+#         limit-access-to-actor: false
 
       - name: menuconfig 提示
         if: github.event.inputs.ssh_debug == 'true'
