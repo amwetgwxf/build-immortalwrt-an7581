@@ -1,0 +1,176 @@
+name: Build ImmortalWrt (airoha/an7581) with SSH menuconfig
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo_url:
+        description: '源码仓库（ImmortalWrt 官方 / PonWrt / Loong1996 等）'
+        required: true
+        default: 'https://github.com/immortalwrt/immortalwrt.git'
+        type: choice
+        options:
+          - https://github.com/immortalwrt/immortalwrt.git
+          - https://github.com/pbs05/ponwrt.git
+          - https://github.com/Loong1996/immortalwrt.git
+      repo_branch:
+        description: '源码分支'
+        required: true
+        default: 'master'
+      device_profile:
+        description: '机型 profile（官方源码现成有 nokia_xg-040g-md 等；-ubi 变体需 ponwrt 或 master-airoha 源码）'
+        required: true
+        default: 'nokia_xg-040g-md'
+        type: choice
+        options:
+          - nokia_xg-040g-md
+          - nokia_valyrian
+          - gemtek_w1700k
+          - nokia_xg-040g-md-ubi
+          - fiberhome_hg5382a
+          - gemtek_xg2010g
+      ssh_debug:
+        description: 'SSH 进容器做 make menuconfig 图形定制（true=断住等连接）'
+        required: true
+        default: 'true'
+        type: choice
+        options: ['true', 'false']
+      upload_artifact:
+        description: '编译完把固件传到 Actions Artifacts'
+        required: true
+        default: 'true'
+        type: choice
+        options: ['true', 'false']
+
+env:
+  DEVICE_TARGET: airoha
+  DEVICE_SUBTARGET: an7581
+  TZ: Asia/Shanghai
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Checkout 本仓库（取 diy 脚本与自定义 config）
+        uses: actions/checkout@v4
+
+      - name: 初始化 ImmortalWrt 编译环境
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo bash -c 'bash <(curl -sL https://build-scripts.immortalwrt.org/init_build_environment.sh)'
+          sudo -E apt -yqq install dos2unix libfuse-dev
+          sudo timedatectl set-timezone "$TZ"
+          sudo mkdir -p /workdir && sudo chown -R $USER:$GROUPS /workdir
+          df -hT
+
+      - name: 释放磁盘空间
+        uses: easimon/maximize-build-space@master
+        with:
+          swap-size-mb: 1024
+          temp-reserve-mb: 100
+          root-reserve-mb: 1024
+
+      - name: 克隆源码
+        run: |
+          cd /workdir
+          git clone --depth 1 -b "${{ github.event.inputs.repo_branch }}" \
+            "${{ github.event.inputs.repo_url }}" openwrt
+          ln -sfn /workdir/openwrt $GITHUB_WORKSPACE/openwrt
+          echo "OPENWRT=/workdir/openwrt" >> $GITHUB_ENV
+
+      - name: diy-part1.sh（feeds 前，可加第三方源）
+        run: |
+          if [ -f "$GITHUB_WORKSPACE/diy-part1.sh" ]; then
+            chmod +x "$GITHUB_WORKSPACE/diy-part1.sh"
+            cd "$OPENWRT" && "$GITHUB_WORKSPACE/diy-part1.sh"
+          fi
+
+      - name: 更新并安装 feeds
+        run: |
+          cd "$OPENWRT"
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: diy-part2.sh（feeds 后，改默认/塞包）
+        run: |
+          if [ -f "$GITHUB_WORKSPACE/diy-part2.sh" ]; then
+            chmod +x "$GITHUB_WORKSPACE/diy-part2.sh"
+            cd "$OPENWRT" && "$GITHUB_WORKSPACE/diy-part2.sh"
+          fi
+
+      - name: 载入机型 seed 配置（兼容 ImmortalWrt / PonWrt 路径）
+        run: |
+          cd "$OPENWRT"
+          PROFILE="${{ github.event.inputs.device_profile }}"
+          SEED=""
+          for p in "configs/an7581.config" "config/an7581.config" "an7581.config" \
+                   "configs/${PROFILE}.config" "config/${PROFILE}.config"; do
+            if [ -f "$p" ]; then SEED="$p"; break; fi
+          done
+          if [ -n "$SEED" ]; then
+            echo "使用 seed: $SEED"
+            cp "$SEED" .config
+          else
+            echo "未找到 seed 配置，将只靠 menuconfig 选择"
+          fi
+          if [ -f "$GITHUB_WORKSPACE/config/$PROFILE.config" ]; then
+            cat "$GITHUB_WORKSPACE/config/$PROFILE.config" >> .config
+          fi
+          make defconfig
+          echo "===== .config 摘要 ====="
+          grep -E '^CONFIG_TARGET_|^CONFIG_PACKAGE_luci' .config | head -40 || true
+
+      - name: 开启 SSH 断住（tmate）
+        if: github.event.inputs.ssh_debug == 'true'
+        uses: mxschmitt/action-tmate@v3
+        with:
+          limit-access-to-actor: true
+
+      - name: menuconfig 提示
+        if: github.event.inputs.ssh_debug == 'true'
+        run: |
+          echo "======================================================"
+          echo " SSH 已连入。图形化定制："
+          echo "   cd $OPENWRT && make menuconfig"
+          echo " Target System = Airoha"
+          echo " Subtarget     = an7581"
+          echo " Target Profile 按机型选（如 Nokia XG-040G-MD）"
+          echo " 保存退出后 Ctrl+D，自动继续编译。"
+          echo "======================================================"
+          sleep 5
+
+      - name: 下载 dl
+        run: |
+          cd "$OPENWRT"
+          make defconfig
+          make download -j8 || make download -j1 V=s
+
+      - name: 编译
+        run: |
+          cd "$OPENWRT"
+          make -j$(nproc) || make -j1 V=s
+          ls -lh bin/targets/$DEVICE_TARGET/$DEVICE_SUBTARGET/ || true
+
+      - name: 收集固件
+        id: fw
+        run: |
+          OUT="$OPENWRT/bin/targets/$DEVICE_TARGET/$DEVICE_SUBTARGET"
+          mkdir -p /workdir/release
+          if [ -d "$OUT" ]; then
+            find "$OUT" -maxdepth 1 -type f \
+              \( -name "*sysupgrade*" -o -name "*.itb" -o -name "*.bin" \
+                 -o -name "sha256sums" -o -name "*manifest*" \) \
+              -exec cp -v {} /workdir/release/ \;
+          fi
+          echo "rel=/workdir/release" >> $GITHUB_OUTPUT
+
+      - name: 上传 Artifacts
+        if: github.event.inputs.upload_artifact == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: immortalwrt-an7581-${{ github.event.inputs.device_profile }}-${{ github.run_number }}
+          path: ${{ steps.fw.outputs.rel }}/*
+          retention-days: 7
